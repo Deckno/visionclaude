@@ -38,7 +38,7 @@ class SessionViewModel: ObservableObject {
         didSet { switchFrameSource() }
     }
     @Published var frameSourceStatus: FrameSourceStatus = .disconnected
-    @Published var rayBanFrame: UIImage?
+    @Published var hasRayBanFrame = false
 
     // Mode system
     @Published var modeManager = ModeManager()
@@ -65,10 +65,10 @@ class SessionViewModel: ObservableObject {
             voiceId: config.elevenLabsVoiceId
         )
 
-        // Forward Ray-Ban frames for SwiftUI reactivity
-        rayBanManager.$latestImage
+        // Only "is there a frame" — the preview itself polls the manager (RayBanVideoView), not SwiftUI.
+        rayBanManager.$hasFrame
             .receive(on: RunLoop.main)
-            .assign(to: &$rayBanFrame)
+            .assign(to: &$hasRayBanFrame)
 
         // Forward Ray-Ban connection status
         rayBanManager.$connectionStatus

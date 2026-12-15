@@ -837,7 +837,7 @@ struct RayBanInstructionsView: View {
                     sectionHeader("Step 3: Connect in VisionClaude", icon: "eyeglasses")
                     stepView(8, "Return to VisionClaude")
                     stepView(9, "Go to Settings → Camera Source → select Meta Ray-Ban")
-                    stepView(10, "Tap \"Connect\" — VisionClaude will register with Meta AI")
+                    stepView(10, "Tap \"Connect Glasses via Meta AI\" — VisionClaude will register with Meta AI")
                     stepView(11, "You may be redirected to the Meta AI app to approve the connection — tap Allow")
                     stepView(12, "Once connected, the camera feed from your glasses will appear in VisionClaude")
 

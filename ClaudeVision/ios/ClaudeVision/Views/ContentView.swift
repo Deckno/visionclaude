@@ -165,7 +165,7 @@ struct ContentView: View {
             ZStack {
                 RayBanVideoView(rayBanManager: viewModel.rayBanManager)
 
-                if viewModel.rayBanFrame == nil {
+                if !viewModel.hasRayBanFrame {
                     Color.black
                     VStack(spacing: 16) {
                         Image(systemName: "eyeglasses")
