@@ -48,6 +48,8 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     private var registrationInFlight = false
     /// start() was called and stop() wasn't: start a session again when registration or the device comes back.
     private var wantsStream = false
+    /// requestPermission switches to Meta AI; auto-starts (reconnects, hinges reopened) must not do that repeatedly.
+    private var askedCameraPermission = false
 
     private var frameInterval: TimeInterval = 1.0
     private var jpegQuality: CGFloat = 0.5
@@ -139,6 +141,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             // Returned without throwing; success arrives later via handleUrl -> .registered (which clears this).
             if wearables.registrationState == .available || wearables.registrationState == .unavailable {
                 lastError = "Meta AI didn't confirm registration. If it didn't open, check it's installed and signed in, the glasses are connected there and Developer Mode is on, then tap Connect again."
+                if deviceSession == nil { disconnectUnlessError() }
             }
         } catch {
             fail("Registration failed: \(describe(error))")
@@ -180,7 +183,18 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         guard wearables.registrationState == .registered else {
             // No auto-register here: it would bounce the user into Meta AI on every launch/reconnect.
             // apply() starts the session once registration completes.
-            fail("Not registered with Meta AI. Tap 'Connect Glasses via Meta AI' in Settings.")
+            // Keep an existing lastError: it may hold the real cause from register() (e.g. unauthorized).
+            let msg = "Not registered with Meta AI. Tap 'Connect Glasses via Meta AI' in Settings."
+            connectionStatus = .error(msg)
+            if lastError == nil { lastError = msg }
+            return
+        }
+
+        // AutoDeviceSelector fills its active device asynchronously; createSession before it has one throws
+        // noEligibleDevice. Wait: the availability monitor calls autoStart() when the glasses show up.
+        guard deviceSelector.activeDevice != nil || hasActiveDevice else {
+            connectionStatus = .connecting
+            lastError = "Waiting for glasses…\n" + deviceDiagnosis()
             return
         }
 
@@ -254,6 +268,11 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             let status = try await wearables.checkPermissionStatus(.camera)
             print("[RayBan] Camera permission status: \(status)")
             if status != .granted {
+                guard !askedCameraPermission else {
+                    fail("Camera permission not granted. Allow VisionClaude's camera in Meta AI, then switch camera source to retry.")
+                    return
+                }
+                askedCameraPermission = true
                 print("[RayBan] Requesting camera permission (will open Meta AI)...")
                 guard try await wearables.requestPermission(.camera) == .granted else {
                     fail("Camera permission denied. Grant in Meta AI app.")
@@ -293,7 +312,10 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
 
         stream.videoFramePublisher.listen { [weak self] frame in
             guard let image = frame.makeUIImage() else { return }
-            Task { @MainActor [weak self] in self?.handleFrame(image) }
+            Task { @MainActor [weak self] in
+                guard let self, self.camera === cam else { return }  // queued before teardown: stale
+                self.handleFrame(image)
+            }
         }.store(in: streamTokens)
 
         stream.errorPublisher.listen { [weak self] error in
@@ -346,6 +368,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     func stop() {
         wantsStream = false
+        askedCameraPermission = false  // stop() is user-driven (Disconnect, source switch): the next start may ask again
         // Stopping the session cascades to the camera and its stream.
         deviceSession?.stop()
         tearDown()
@@ -386,6 +409,24 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         connectionStatus = .error(message)
     }
 
+    /// What the SDK knows about each paired pair of glasses, for when the selector finds none eligible.
+    private func deviceDiagnosis() -> String {
+        let wearables = Wearables.shared
+        let devices = wearables.devices.compactMap { wearables.deviceForIdentifier($0) }
+        guard !devices.isEmpty else {
+            return "Meta's toolkit sees no glasses. In Meta AI: glasses connected and Developer Mode on, then reopen VisionClaude."
+        }
+        return devices.map { d in
+            var line = "\(d.nameOrId()) (\(d.deviceType())): link \(d.linkState), \(d.compatibility().displayString), hinges \(d.hingeState), worn \(d.donState)"
+            switch d.compatibility() {
+            case .deviceUpdateRequired: line += ". Update the glasses in Meta AI."
+            case .sdkUpdateRequired: line += ". This build's Meta toolkit (1.1.1) is too old for these glasses."
+            default: break
+            }
+            return line
+        }.joined(separator: "\n")
+    }
+
     private func disconnectUnlessError() {
         if case .error = connectionStatus { return }
         connectionStatus = .disconnected
@@ -412,7 +453,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         case let e as DeviceSessionError:
             switch e {
             case .notRegistered: return "Not registered with Meta AI. Tap 'Connect Glasses via Meta AI'."
-            case .noEligibleDevice: return "No eligible glasses. Check they're connected in Meta AI with Developer Mode on."
+            case .noEligibleDevice: return "No eligible glasses.\n" + deviceDiagnosis()
             case .insufficientSDKVersion: return "Glasses require a newer Meta DAT SDK than this build (1.1.1). Rebuild VisionClaude with a newer SDK."
             case .datAppOnTheGlassesUpdateRequired: return "The DAT app on the glasses needs an update. Update the glasses in Meta AI."
             case .dwaOutOfStuRange: return "Glasses software version is outside the supported range (non-blocking). Consider updating glasses/Meta AI."
