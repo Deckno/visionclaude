@@ -50,6 +50,8 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     private var wantsStream = false
     /// requestPermission switches to Meta AI; auto-starts (reconnects, hinges reopened) must not do that repeatedly.
     private var askedCameraPermission = false
+    private var waitTask: Task<Void, Never>?
+    private static let waitingPrefix = "Waiting for glasses…"
 
     private var frameInterval: TimeInterval = 1.0
     private var jpegQuality: CGFloat = 0.5
@@ -191,17 +193,31 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
 
         // AutoDeviceSelector fills its active device asynchronously; createSession before it has one throws
-        // noEligibleDevice. Wait: the availability monitor calls autoStart() when the glasses show up.
-        guard deviceSelector.activeDevice != nil || hasActiveDevice else {
+        // noEligibleDevice. If it hasn't picked a pair, name a connected one directly (Meta's BirdSpotter sample
+        // always does). Neither: wait; the availability monitor or the 2 s poll retries.
+        let selector: any DeviceSelector
+        if deviceSelector.activeDevice != nil {
+            selector = deviceSelector
+        } else if let id = connectedDevice() {
+            print("[RayBan] Auto selector has no device; using connected device \(id)")
+            selector = SpecificDeviceSelector(device: id)
+        } else {
             connectionStatus = .connecting
-            lastError = "Waiting for glasses…\n" + deviceDiagnosis()
+            lastError = Self.waitingPrefix + "\n" + deviceDiagnosis()
+            if waitTask == nil {  // ponytail: 2 s poll keeps the diagnosis live; per-device listeners if it ever matters
+                waitTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    self?.waitTask = nil
+                    self?.autoStart()  // no-op once stopped, registered-out or a session exists
+                }
+            }
             return
         }
 
         connectionStatus = .connecting
         print("[RayBan] Starting device session...")
         do {
-            let session = try wearables.createSession(deviceSelector: deviceSelector)
+            let session = try wearables.createSession(deviceSelector: selector)
             deviceSession = session
             // Subscribe before start() so no transitions are missed.
             session.statePublisher.listen { [weak self] state in
@@ -368,7 +384,8 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     func stop() {
         wantsStream = false
-        askedCameraPermission = false  // stop() is user-driven (Disconnect, source switch): the next start may ask again
+        askedCameraPermission = false  // stop() is user-driven (source switch): the next start may ask again
+        if lastError?.hasPrefix(Self.waitingPrefix) == true { lastError = nil }
         // Stopping the session cascades to the camera and its stream.
         deviceSession?.stop()
         tearDown()
@@ -407,6 +424,15 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         print("[RayBan] Error: \(message)")
         lastError = message
         connectionStatus = .error(message)
+    }
+
+    /// A connected pair, worn first (BirdSpotter's ranking). Compatibility isn't filtered: if it's wrong,
+    /// createSession reports the precise reason (update required, SDK too old) instead of us waiting forever.
+    private func connectedDevice() -> DeviceIdentifier? {
+        let wearables = Wearables.shared
+        let connected = wearables.devices.compactMap { wearables.deviceForIdentifier($0) }
+            .filter { $0.linkState == .connected }
+        return (connected.first(where: { $0.donState == .donned }) ?? connected.first)?.identifier
     }
 
     /// What the SDK knows about each paired pair of glasses, for when the selector finds none eligible.
