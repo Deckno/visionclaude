@@ -1,0 +1,51 @@
+# Builds an UNSIGNED VisionClaude .ipa on a GitHub macOS runner, so no Mac is needed.
+# Sign + install it from Windows with Sideloadly (free Apple ID, re-sign every 7 days).
+name: iOS unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, dat-1x]
+    paths: ['ClaudeVision/ios/**', '.github/workflows/ios-unsigned.yml']
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ClaudeVision/ios
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select Xcode 26.6
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
+
+      # The committed .xcodeproj has no shared scheme and the original author's team baked in.
+      - name: Generate project from project.yml
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build for device, unsigned
+        run: |
+          xcodebuild build \
+            -project ClaudeVision.xcodeproj -scheme ClaudeVision -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: Package .ipa
+        run: |
+          mkdir -p ipa/Payload
+          cp -R build/Build/Products/Release-iphoneos/ClaudeVision.app ipa/Payload/
+          ls -la ipa/Payload/ClaudeVision.app/Frameworks || echo "no Frameworks folder (static SDK?)"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :MWDAT' -c 'Print :UIBackgroundModes' ipa/Payload/ClaudeVision.app/Info.plist
+          (cd ipa && zip -qry ../VisionClaude-unsigned.ipa Payload)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: VisionClaude-unsigned-ipa-${{ github.ref_name }}
+          path: ClaudeVision/ios/VisionClaude-unsigned.ipa
+          if-no-files-found: error

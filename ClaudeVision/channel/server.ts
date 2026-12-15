@@ -99,6 +99,9 @@ function logActivity(entry: ActivityEntry) {
 
 function nextId() { return `vc${Date.now()}-${++seq}` }
 
+// `source` comes from the phone and ends up in a file name: never trust it as-is.
+const asSource = (s: unknown): 'iphone' | 'rayban' => (s === 'rayban' ? 'rayban' : 'iphone')
+
 function broadcast(m: WireOut) {
   const data = JSON.stringify(m)
   for (const ws of clients) if (ws.readyState === 1) ws.send(data)
@@ -181,7 +184,6 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         properties: {
           text: { type: 'string', description: 'The reply text' },
           reply_to: { type: 'string', description: 'Message ID to reply to (optional)' },
-          files: { type: 'array', items: { type: 'string' }, description: 'File paths to attach' },
         },
         required: ['text'],
       },
@@ -212,14 +214,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // Generate TTS audio in parallel
         const audioPromise = generateTTS(text)
 
-        // Handle file attachments
-        const files = (args.files as string[] | undefined) ?? []
-        if (files[0]) {
-          mkdirSync(OUTBOX_DIR, { recursive: true })
-          const ext = extname(files[0]).toLowerCase()
-          const out = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
-          copyFileSync(files[0], join(OUTBOX_DIR, out))
-        }
+        // Removed: copying Claude-chosen file paths into OUTBOX_DIR. /files/ serves that folder
+        // without auth and the phone never received the copies, so it only exposed PC files.
 
         const audioUrl = await audioPromise
         broadcast({ type: 'reply', id, text, audio_url: audioUrl })
@@ -320,8 +316,9 @@ Bun.serve({
 
     // ── Token endpoint (localhost only — so user can grab it) ────────
     if (url.pathname === '/token') {
-      const reqHost = req.headers.get('host') ?? ''
-      const isLocal = reqHost.startsWith('localhost') || reqHost.startsWith('127.0.0.1')
+      // Check the real peer address; the Host header is set by the client and proves nothing.
+      const peer = server.requestIP(req)?.address ?? ''
+      const isLocal = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer)
       if (!isLocal) {
         return Response.json({ error: 'token only available from localhost' }, { status: 403 })
       }
@@ -355,7 +352,7 @@ Bun.serve({
         const form = await req.formData()
         const id = String(form.get('id') ?? nextId())
         const text = String(form.get('text') ?? '')
-        const source = (String(form.get('source') ?? 'iphone')) as 'iphone' | 'rayban'
+        const source = asSource(form.get('source'))
         const f = form.get('image') ?? form.get('file')
 
         let image: { path: string; name: string } | undefined
@@ -378,7 +375,7 @@ Bun.serve({
       return (async () => {
         const body = await req.json() as { text?: string; source?: string; id?: string }
         const id = body.id ?? nextId()
-        const source = (body.source ?? 'iphone') as 'iphone' | 'rayban'
+        const source = asSource(body.source)
         const text = body.text ?? ''
         deliver(id, text, source)
         logActivity({ ts: new Date().toISOString(), direction: 'in', source, text: text.slice(0, 100) })
@@ -497,7 +494,7 @@ Bun.serve({
           image?: string  // base64
         }
         const id = msg.id ?? nextId()
-        const source = (msg.source ?? 'iphone') as 'iphone' | 'rayban'
+        const source = asSource(msg.source)
 
         // If image is included as base64, save to disk
         let image: { path: string; name: string } | undefined
@@ -530,5 +527,8 @@ log(`   🔐 Channel Token: ${CHANNEL_TOKEN}`)
 log(`   Dashboard:  http://localhost:${PORT}`)
 log(`   Enter token in iOS app → Settings → Channel Token`)
 
-// Auto-open dashboard in default browser
-Bun.spawn(['open', `http://localhost:${PORT}`], { stdout: 'ignore', stderr: 'ignore' })
+// Auto-open dashboard in default browser (`open` only exists on macOS; spawning it on Windows throws)
+try {
+  const opener = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open'
+  Bun.spawn([opener, `http://localhost:${PORT}`], { stdout: 'ignore', stderr: 'ignore' })
+} catch {}
