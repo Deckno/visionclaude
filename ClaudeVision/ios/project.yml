@@ -2,14 +2,14 @@ name: ClaudeVision
 options:
   bundleIdPrefix: com.claudevision
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "17.2" # DAT >= 0.9.0 minimum
   xcodeVersion: "26.0"
 
 packages:
   meta-wearables-dat-ios:
     url: https://github.com/meta/meta-wearables-dat-ios
-    # Pinned: RayBanManager.swift uses the StreamSession API that DAT 0.7.0 renamed.
-    exactVersion: "0.5.0"
+    # Pinned: RayBanManager.swift uses the 1.x DeviceSession/addCamera API.
+    exactVersion: "1.1.1"
 
 targets:
   ClaudeVision:

@@ -142,6 +142,9 @@ struct ContentView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        .onOpenURL { url in
+            Task { await viewModel.rayBanManager.handleUrl(url) }
+        }
         .task {
             guard !hasRequestedPermissions else { return }
             hasRequestedPermissions = true

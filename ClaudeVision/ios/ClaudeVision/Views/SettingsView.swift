@@ -5,7 +5,7 @@ struct SettingsView: View {
     @Binding var activeFrameSource: FrameSourceType
     let isConnected: Bool
     let frameSourceStatus: FrameSourceStatus
-    let rayBanManager: RayBanManager
+    @ObservedObject var rayBanManager: RayBanManager
     @ObservedObject var modeManager: ModeManager
     let onConnect: () -> Void
     let onConnectGlasses: () -> Void
@@ -395,9 +395,17 @@ struct SettingsView: View {
                 settingIcon("person.badge.key", color: .mint)
                 Text("Registration")
                 Spacer()
-                Text(rayBanManager.isRegistered ? "Registered" : "Not Registered")
+                Text(rayBanManager.isRegistered ? "Registered" : rayBanManager.registrationState.capitalized)
                     .font(.subheadline)
                     .foregroundStyle(rayBanManager.isRegistered ? .green : accentColor)
+            }
+
+            // Last registration / permission / SDK error (shown whatever the camera source)
+            if let error = rayBanManager.lastError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
             }
 
             // Connect button
